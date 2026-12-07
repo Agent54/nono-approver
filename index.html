@@ -326,6 +326,92 @@
         background: var(--surface-2);
         border-color: var(--border-strong);
       }
+      .items {
+        margin-top: 0.75rem;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        overflow: hidden;
+      }
+      .item {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem 0.6rem;
+        padding: 0.5rem 0.6rem;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface-2);
+      }
+      .item:last-child {
+        border-bottom: none;
+      }
+      .item .path {
+        font-family: var(--mono);
+        font-size: 0.8rem;
+        flex: 1 1 14rem;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .warn {
+        color: var(--amber);
+        font-size: 0.7rem;
+      }
+      .seg {
+        display: inline-flex;
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        overflow: hidden;
+        flex: none;
+      }
+      .seg button {
+        height: 1.7rem;
+        border: none;
+        border-radius: 0;
+        font-size: 0.72rem;
+        padding: 0 0.55rem;
+        background: transparent;
+        color: var(--muted);
+      }
+      .seg button + button {
+        border-left: 1px solid var(--border-strong);
+      }
+      .seg button.on.grant {
+        background: var(--green-2);
+        color: #fff;
+      }
+      .seg button.on.deny {
+        background: var(--red-2);
+        color: #fff;
+      }
+      .seg button.on.suppress {
+        background: var(--border-strong);
+        color: var(--text);
+      }
+      .seg button:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+      }
+      select {
+        font: inherit;
+        font-size: 0.72rem;
+        height: 1.7rem;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+      }
+      .confirm {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        margin-top: 0.6rem;
+        font-size: 0.78rem;
+        color: var(--amber);
+      }
+      .submit {
+        background: var(--green-1);
+        color: #04150a;
+        border-color: transparent;
+      }
       @media (max-width: 420px) {
         body {
           padding: 0 0.5rem 2rem;
@@ -399,19 +485,106 @@
       const button = (item, decision, cls, label) =>
         `<button class="${cls}" data-id="${escape(item.id)}" data-decision="${decision}">${label}</button>`;
 
+      // Choices made on a review card, kept across re-renders:
+      // request id -> { decisions: {itemId: "grant"|"deny"|"suppress"}, grants: {itemId: grant}, confirm }
+      const reviews = new Map();
+      const GRANT_OF_ACCESS = { read_write: "allow", read: "read", write: "write" };
+      const ACCESS_LABEL = { allow: "read+write", read: "read", write: "write" };
+
+      const reviewState = (item) => {
+        let review = reviews.get(item.id);
+        if (!review) {
+          review = { decisions: {}, grants: {}, confirm: false };
+          for (const entry of item.request.items ?? []) {
+            // Protection-weakening grants start denied; everything else starts granted.
+            review.decisions[entry.id] = entry.policy_override ? "deny" : "grant";
+            if (entry.kind === "path" && GRANT_OF_ACCESS[entry.access]) {
+              review.grants[entry.id] = GRANT_OF_ACCESS[entry.access];
+            }
+          }
+          reviews.set(item.id, review);
+        }
+        return review;
+      };
+
+      const timerParts = (item, now) => {
+        const total = Math.max(1, item.deadline - item.receivedAt);
+        const left = Math.max(0, item.deadline - now);
+        return `
+            <div class="timer" data-deadline="${item.deadline}" data-total="${total}" style="width:${(left / total) * 100}%"></div>`;
+      };
+      const leftLabel = (item, now) =>
+        `<span class="left" data-deadline="${item.deadline}">${Math.round(Math.max(0, item.deadline - now) / 1000)}s</span>`;
+
+      const renderReview = (item, now) => {
+        const review = reviewState(item);
+        const request = item.request;
+        const entries = request.items ?? [];
+        const anyOverride = entries.some((entry) => entry.policy_override);
+        const rows = entries
+          .map((entry) => {
+            const choice = review.decisions[entry.id];
+            const seg = ["grant", "deny", "suppress"]
+              .map((name) => {
+                const disabled = name === "suppress" && !entry.suppressible;
+                return `<button class="${name}${choice === name ? " on" : ""}" data-review="${escape(item.id)}" data-item="${escape(entry.id)}" data-choice="${name}"${disabled ? " disabled" : ""}>${name}</button>`;
+              })
+              .join("");
+            const access =
+              entry.kind === "path"
+                ? `<select data-review="${escape(item.id)}" data-item="${escape(entry.id)}">${["allow", "read", "write"]
+                    .map((grant) => `<option value="${grant}"${review.grants[entry.id] === grant ? " selected" : ""}>${ACCESS_LABEL[grant]}</option>`)
+                    .join("")}</select>`
+                : `<span class="kind">${escape(entry.suggested_grant)}</span>`;
+            const warning = entry.policy_override
+              ? `<span class="warn">weakens built-in protection</span>`
+              : "";
+            return `
+              <div class="item">
+                <span class="path">${escape(entry.path)}</span>
+                ${warning}
+                ${access}
+                <span class="seg">${seg}</span>
+              </div>`;
+          })
+          .join("");
+        const where = request.profile ? `saves to profile ${escape(request.profile)}` : "no profile";
+        const running = request.live ? " · still running, grants apply on the next run" : "";
+        return `
+          <div class="card pending">
+            ${timerParts(item, now)}
+            <div class="head">
+              <span class="kind">denied paths</span>
+              ${leftLabel(item, now)}
+            </div>
+            <div class="summary">${escape(item.summary)}</div>
+            <div class="meta">${where}${running} · session ${escape(request.session_id ?? "?")}</div>
+            <div class="items">${rows}</div>
+            ${
+              anyOverride
+                ? `<label class="confirm"><input type="checkbox" data-confirm="${escape(item.id)}"${review.confirm ? " checked" : ""}/> Allow grants that weaken built-in protection</label>`
+                : ""
+            }
+            <div class="actions">
+              <button class="ghost" data-review-all="${escape(item.id)}" data-choice="grant">Grant all</button>
+              <button class="ghost" data-review-all="${escape(item.id)}" data-choice="deny">Deny all</button>
+              <button class="submit" data-submit="${escape(item.id)}">Save decisions</button>
+            </div>
+          </div>`;
+      };
+
       const renderPending = (now) => {
         if (!state.pending.length) return `<p class="empty">Nothing waiting for approval.</p>`;
         return state.pending
           .map((item) => {
-            const total = Math.max(1, item.deadline - item.receivedAt);
-            const left = Math.max(0, item.deadline - now);
+            if (item.request.capability_type === "denied_paths_review") return renderReview(item, now);
             const reason = item.request.reason ? `${escape(item.request.reason)} · ` : "";
             return `
           <div class="card pending">
-            <div class="timer" style="width:${(left / total) * 100}%"></div>
+            ${timerParts(item, now)}
             <div class="head">
               <span class="kind">${escape(item.request.capability_type ?? "request")}</span>
-              <span class="left">${Math.round(left / 1000)}s</span>
+              ${leftLabel(item, now)}
             </div>
             <div class="summary">${escape(item.summary)}</div>
             <div class="meta">${reason}session ${escape(item.request.session_id ?? "?")}</div>
@@ -478,7 +651,44 @@
 
       pendingEl.addEventListener("click", (event) => {
         const target = event.target.closest("button[data-id]");
-        if (target) post("/decide", { id: target.dataset.id, decision: target.dataset.decision });
+        if (target) {
+          post("/decide", { id: target.dataset.id, decision: target.dataset.decision });
+          return;
+        }
+        const choice = event.target.closest("button[data-review][data-choice]");
+        if (choice) {
+          reviews.get(choice.dataset.review).decisions[choice.dataset.item] = choice.dataset.choice;
+          render();
+          return;
+        }
+        const all = event.target.closest("button[data-review-all]");
+        if (all) {
+          const item = state.pending.find((entry) => entry.id === all.dataset.reviewAll);
+          const review = reviews.get(all.dataset.reviewAll);
+          for (const entry of item?.request.items ?? []) {
+            review.decisions[entry.id] = all.dataset.choice;
+          }
+          render();
+          return;
+        }
+        const submit = event.target.closest("button[data-submit]");
+        if (submit) {
+          const id = submit.dataset.submit;
+          const review = reviews.get(id);
+          const decisions = Object.entries(review.decisions).map(([itemId, decision]) => ({
+            id: itemId,
+            decision,
+            ...(decision === "grant" && review.grants[itemId] ? { grant: review.grants[itemId] } : {}),
+          }));
+          post("/review", { id, decisions, confirm_policy_overrides: review.confirm }).then(() => reviews.delete(id));
+        }
+      });
+
+      pendingEl.addEventListener("change", (event) => {
+        const select = event.target.closest("select[data-review]");
+        if (select) reviews.get(select.dataset.review).grants[select.dataset.item] = select.value;
+        const confirm = event.target.closest("input[data-confirm]");
+        if (confirm) reviews.get(confirm.dataset.confirm).confirm = confirm.checked;
       });
 
       pendingEl.addEventListener(
@@ -522,7 +732,18 @@
         }
         render();
       };
-      setInterval(render, 1000);
+      // Only the countdowns move between server updates; re-rendering the
+      // cards would reset open selects and checkboxes.
+      setInterval(() => {
+        const now = Date.now();
+        for (const el of pendingEl.querySelectorAll(".timer[data-deadline]")) {
+          const left = Math.max(0, Number(el.dataset.deadline) - now);
+          el.style.width = `${(left / Number(el.dataset.total)) * 100}%`;
+        }
+        for (const el of pendingEl.querySelectorAll(".left[data-deadline]")) {
+          el.textContent = `${Math.round(Math.max(0, Number(el.dataset.deadline) - now) / 1000)}s`;
+        }
+      }, 1000);
     </script>
   </body>
 </html>

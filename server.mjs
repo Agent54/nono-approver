@@ -69,10 +69,17 @@ const describe = (request) => {
       return `File ${request.access} ${request.path}`;
     case "unix_socket":
       return `Unix socket ${request.op} ${request.path}`;
+    case "denied_paths_review": {
+      const count = (request.items ?? []).length;
+      const running = request.live ? " (still running)" : "";
+      return `Review ${count} denied item${count === 1 ? "" : "s"} from ${request.command ?? "?"}${running}`;
+    }
     default:
       return `${request.capability_type ?? "unknown"} ${JSON.stringify(request)}`;
   }
 };
+
+const isReview = (request) => request.capability_type === "denied_paths_review";
 
 // The scope one answer covers. Endpoint answers follow nono's own cache key,
 // so a rule covers the matched rule label rather than one exact path.
@@ -88,6 +95,9 @@ const keyOf = (request) => {
       return `capability|${request.path}|${request.access}`;
     case "unix_socket":
       return `unix_socket|${request.path}|${request.op}`;
+    case "denied_paths_review":
+      // Each review is answered on its own; no standing rule covers it.
+      return `review|${request.request_id}`;
     default:
       return `other|${JSON.stringify(request)}`;
   }
@@ -116,8 +126,10 @@ const remember = (item, decision, auto = false) => {
   history.length = Math.min(history.length, HISTORY_LIMIT);
 };
 
-const reply = (res, decision) => {
-  const body = JSON.stringify({ decision });
+const reply = (res, decision) => replyJson(res, { decision });
+
+const replyJson = (res, payload) => {
+  const body = JSON.stringify(payload);
   res.writeHead(200, {
     "Content-Type": "application/json",
     "Content-Length": Buffer.byteLength(body),
@@ -145,10 +157,38 @@ const standingAnswer = (sessionId, key) => {
   return undefined;
 };
 
+const REVIEW_DECISIONS = new Set(["grant", "deny", "suppress"]);
+const REVIEW_GRANTS = new Set(["allow", "read", "write"]);
+
+/// Answer a denied-paths review with one decision per item. Items the page
+/// does not send are denied by nono.
+const review = (id, body) => {
+  const item = pending.get(id);
+  if (item === undefined || !isReview(item.request) || !Array.isArray(body.decisions)) return false;
+  const known = new Set((item.request.items ?? []).map((entry) => String(entry.id)));
+  const decisions = [];
+  for (const entry of body.decisions) {
+    const itemId = String(entry?.id ?? "");
+    if (!known.has(itemId) || !REVIEW_DECISIONS.has(entry.decision)) continue;
+    const decision = { id: itemId, decision: entry.decision };
+    if (entry.decision === "grant" && REVIEW_GRANTS.has(entry.grant)) decision.grant = entry.grant;
+    decisions.push(decision);
+  }
+  pending.delete(id);
+  clearTimeout(item.timer);
+  replyJson(item.res, { decisions, confirm_policy_overrides: body.confirm_policy_overrides === true });
+  const count = (name) => decisions.filter((d) => d.decision === name).length;
+  remember(item, `reviewed: ${count("grant")} granted, ${count("suppress")} suppressed, ${item.request.items.length - count("grant") - count("suppress")} denied`);
+  console.log(`reviewed: ${item.summary}`);
+  broadcast();
+  return true;
+};
+
 const decide = (id, answer) => {
   const item = pending.get(id);
   const spec = ANSWERS[answer];
-  if (item === undefined || spec === undefined) return false;
+  // Reviews are answered per item through /review.
+  if (item === undefined || spec === undefined || isReview(item.request)) return false;
   const sessionId = item.request.session_id ?? "";
   if (spec.scope === "session") sessionRules.set(`${sessionId}|${item.key}`, spec.allow);
   if (spec.scope === "always") {
@@ -283,6 +323,15 @@ const uiServer = http.createServer(async (req, res) => {
       return;
     }
     res.writeHead(decide(String(body.id), body.decision) ? 204 : 404).end();
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/review") {
+    const body = await readJson(req);
+    if (body === undefined) {
+      res.writeHead(400).end();
+      return;
+    }
+    res.writeHead(review(String(body.id), body) ? 204 : 404).end();
     return;
   }
   if (req.method === "POST" && url.pathname === "/rules/delete") {
