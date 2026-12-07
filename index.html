@@ -507,14 +507,14 @@
         return review;
       };
 
-      const timerParts = (item, now) => {
-        const total = Math.max(1, item.deadline - item.receivedAt);
-        const left = Math.max(0, item.deadline - now);
-        return `
-            <div class="timer" data-deadline="${item.deadline}" data-total="${total}" style="width:${(left / total) * 100}%"></div>`;
+      // Requests never expire here; show how long one has been waiting.
+      const waited = (since, now) => {
+        const secs = Math.max(0, Math.round((now - since) / 1000));
+        return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`;
       };
+      const timerParts = () => "";
       const leftLabel = (item, now) =>
-        `<span class="left" data-deadline="${item.deadline}">${Math.round(Math.max(0, item.deadline - now) / 1000)}s</span>`;
+        `<span class="left" data-since="${item.receivedAt}">waiting ${waited(item.receivedAt, now)}</span>`;
 
       const renderReview = (item, now) => {
         const review = reviewState(item);
@@ -732,16 +732,12 @@
         }
         render();
       };
-      // Only the countdowns move between server updates; re-rendering the
-      // cards would reset open selects and checkboxes.
+      // Only the "waiting" labels move between server updates; re-rendering
+      // the cards would reset open selects and checkboxes.
       setInterval(() => {
         const now = Date.now();
-        for (const el of pendingEl.querySelectorAll(".timer[data-deadline]")) {
-          const left = Math.max(0, Number(el.dataset.deadline) - now);
-          el.style.width = `${(left / Number(el.dataset.total)) * 100}%`;
-        }
-        for (const el of pendingEl.querySelectorAll(".left[data-deadline]")) {
-          el.textContent = `${Math.round(Math.max(0, Number(el.dataset.deadline) - now) / 1000)}s`;
+        for (const el of pendingEl.querySelectorAll(".left[data-since]")) {
+          el.textContent = `waiting ${waited(Number(el.dataset.since), now)}`;
         }
       }, 1000);
     </script>

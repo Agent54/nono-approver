@@ -20,8 +20,6 @@ const UI_HOST = "127.0.0.1";
 const UI_PORT = Number(process.env.NONO_APPROVER_PORT ?? 7377);
 const TOKEN = process.env.NONO_APPROVER_TOKEN ?? crypto.randomBytes(16).toString("hex");
 const HISTORY_LIMIT = 50;
-// Answer a little before nono gives up, so it gets a definite timeout.
-const DEADLINE_MARGIN_MS = 2000;
 
 // What the page may send, and what nono receives for it. Session and always
 // answers use nono's session decisions so nono also stops asking where it can.
@@ -34,7 +32,7 @@ const ANSWERS = {
   deny_always: { nono: "deny_session", allow: false, scope: "always" },
 };
 
-/** @type {Map<string, {id: string, key: string, backend: string, request: any, summary: string, receivedAt: number, deadline: number, res: http.ServerResponse, timer: NodeJS.Timeout}>} */
+/** @type {Map<string, {id: string, key: string, backend: string, request: any, summary: string, receivedAt: number, res: http.ServerResponse, timer: undefined}>} */
 const pending = new Map();
 const history = [];
 const clients = new Set();
@@ -246,8 +244,8 @@ const webhookServer = http.createServer(async (req, res) => {
     return;
   }
 
-  const timeoutSecs = Number(req.headers["x-nono-timeout-secs"] ?? 60);
-  const waitMs = Math.max(1000, timeoutSecs * 1000 - DEADLINE_MARGIN_MS);
+  // No timer: a request waits until someone answers it, or until nono gives
+  // up and closes the connection (its backend `timeout_secs`).
   const item = {
     id,
     key,
@@ -255,12 +253,8 @@ const webhookServer = http.createServer(async (req, res) => {
     request,
     summary,
     receivedAt: Date.now(),
-    deadline: Date.now() + waitMs,
     res,
-    timer: setTimeout(() => {
-      settle(id, "timeout");
-      broadcast();
-    }, waitMs),
+    timer: undefined,
   };
   pending.set(id, item);
   // nono gave up or the session ended before anyone answered.
