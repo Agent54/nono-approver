@@ -1,0 +1,16 @@
+{
+  "name": "nono-approver",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Web UI that answers nono approval webhooks (protocol v1)",
+  "type": "module",
+  "bin": {
+    "nono-approver": "./server.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

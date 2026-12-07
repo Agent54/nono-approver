@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>nono approver</title>
+    <style>
+      :root {
+        --bg: #000;
+        --surface: #0a0a0a;
+        --surface-2: #111;
+        --border: #262626;
+        --border-strong: #333;
+        --text: #ededed;
+        --muted: #a1a1a1;
+        --faint: #6b6b6b;
+        --amber: #f5a524;
+        --green-1: #3fb950;
+        --green-2: #238636;
+        --green-3: #0f5323;
+        --red-1: #f85149;
+        --red-2: #da3633;
+        --red-3: #8e1519;
+        --sans: "Geist", "Inter", -apple-system, system-ui, sans-serif;
+        --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+        font-size: 14px;
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 0 1rem 3rem;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        padding: 1rem 0;
+        background: color-mix(in srgb, var(--bg) 85%, transparent);
+        backdrop-filter: blur(8px);
+        border-bottom: 1px solid var(--border);
+        margin-bottom: 1.5rem;
+      }
+      header h1 {
+        font-size: 0.95rem;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        margin: 0;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--faint);
+        flex: none;
+      }
+      .dot.live {
+        background: var(--green-1);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--green-1) 25%, transparent);
+      }
+      .dot.down {
+        background: var(--red-1);
+      }
+      .status {
+        color: var(--muted);
+        font-size: 0.8rem;
+        margin-left: auto;
+      }
+      .count {
+        font-family: var(--mono);
+        font-size: 0.75rem;
+        padding: 0.05rem 0.45rem;
+        border-radius: 999px;
+        background: var(--amber);
+        color: #000;
+        font-weight: 600;
+      }
+      .count[hidden] {
+        display: none;
+      }
+      section {
+        margin-bottom: 2rem;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      h2 {
+        font-size: 0.7rem;
+        font-weight: 500;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--faint);
+        margin: 0 0 0.6rem;
+      }
+      .card {
+        position: relative;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 1rem;
+        margin-bottom: 0.6rem;
+        overflow: hidden;
+        min-width: 0;
+      }
+      .card.pending {
+        border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
+        box-shadow: 0 0 0 1px color-mix(in srgb, var(--amber) 15%, transparent), 0 8px 24px -12px #f5a52440;
+      }
+      .timer {
+        position: absolute;
+        left: 0;
+        top: 0;
+        height: 2px;
+        background: var(--amber);
+        transition: width 1s linear;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+        margin-bottom: 0.4rem;
+      }
+      .kind {
+        font-family: var(--mono);
+        font-size: 0.68rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        padding: 0.1rem 0.45rem;
+        border-radius: 4px;
+        border: 1px solid var(--border-strong);
+        color: var(--muted);
+      }
+      .left {
+        margin-left: auto;
+        font-family: var(--mono);
+        font-size: 0.75rem;
+        color: var(--amber);
+      }
+      .summary {
+        font-family: var(--mono);
+        font-size: 0.95rem;
+        overflow-wrap: anywhere;
+      }
+      .meta {
+        font-size: 0.78rem;
+        color: var(--muted);
+        margin-top: 0.35rem;
+        overflow-wrap: anywhere;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        margin-top: 0.75rem;
+      }
+      .actions + .actions {
+        margin-top: 0.4rem;
+      }
+      .actions button {
+        flex: 1 1 7rem;
+      }
+      button {
+        font: inherit;
+        font-size: 0.82rem;
+        font-weight: 500;
+        height: 2rem;
+        padding: 0 0.8rem;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        background: var(--surface-2);
+        color: var(--text);
+        cursor: pointer;
+        transition:
+          filter 0.15s,
+          border-color 0.15s,
+          background 0.15s;
+      }
+      button:hover {
+        filter: brightness(1.15);
+        border-color: #444;
+      }
+      button:active {
+        transform: translateY(1px);
+      }
+      button:focus-visible {
+        outline: 2px solid #fff;
+        outline-offset: 2px;
+      }
+      .allow-once,
+      .allow-session,
+      .allow-always,
+      .deny-once,
+      .deny-session,
+      .deny-always {
+        border-color: transparent;
+        color: #fff;
+      }
+      .allow-once {
+        background: var(--green-1);
+        color: #04150a;
+      }
+      .allow-session {
+        background: var(--green-2);
+      }
+      .allow-always {
+        background: var(--green-3);
+      }
+      .deny-once {
+        background: var(--red-1);
+        color: #1c0303;
+      }
+      .deny-session {
+        background: var(--red-2);
+      }
+      .deny-always {
+        background: var(--red-3);
+      }
+      .ghost {
+        background: transparent;
+        height: 1.7rem;
+        font-size: 0.75rem;
+        color: var(--muted);
+        flex: none;
+      }
+      details {
+        margin-top: 0.75rem;
+        border-top: 1px solid var(--border);
+        padding-top: 0.6rem;
+      }
+      details summary {
+        cursor: pointer;
+        font-size: 0.75rem;
+        color: var(--faint);
+        list-style: none;
+      }
+      details summary::before {
+        content: "▸ ";
+      }
+      details[open] summary::before {
+        content: "▾ ";
+      }
+      pre {
+        font-family: var(--mono);
+        font-size: 0.75rem;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 0.6rem;
+        margin: 0.5rem 0 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        color: var(--muted);
+      }
+      .empty {
+        color: var(--faint);
+        font-size: 0.85rem;
+        border: 1px dashed var(--border);
+        border-radius: 8px;
+        padding: 1rem;
+        text-align: center;
+        margin: 0;
+      }
+      .list {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        padding: 0.55rem 0.8rem;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+        min-width: 0;
+      }
+      .row:last-child {
+        border-bottom: none;
+      }
+      .row .summary {
+        font-size: 0.82rem;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .time {
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        color: var(--faint);
+        flex: none;
+      }
+      .pill {
+        font-size: 0.68rem;
+        font-weight: 500;
+        padding: 0.1rem 0.5rem;
+        border-radius: 999px;
+        flex: none;
+        white-space: nowrap;
+        border: 1px solid transparent;
+      }
+      .pill.allow {
+        color: var(--green-1);
+        background: color-mix(in srgb, var(--green-1) 12%, transparent);
+        border-color: color-mix(in srgb, var(--green-1) 30%, transparent);
+      }
+      .pill.deny {
+        color: var(--red-1);
+        background: color-mix(in srgb, var(--red-1) 12%, transparent);
+        border-color: color-mix(in srgb, var(--red-1) 30%, transparent);
+      }
+      .pill.neutral {
+        color: var(--muted);
+        background: var(--surface-2);
+        border-color: var(--border-strong);
+      }
+      @media (max-width: 420px) {
+        body {
+          padding: 0 0.5rem 2rem;
+        }
+        .card {
+          padding: 0.75rem;
+        }
+        .row {
+          flex-wrap: wrap;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="dot" id="dot"></span>
+      <h1>nono approver</h1>
+      <span class="count" id="count" hidden></span>
+      <span class="status" id="status">connecting…</span>
+    </header>
+    <p class="empty" id="idle" hidden>Nothing waiting for approval.</p>
+    <section id="pending-section" hidden>
+      <h2>Pending</h2>
+      <div id="pending"></div>
+    </section>
+    <section id="rules-section" hidden>
+      <h2>Always rules</h2>
+      <div id="rules"></div>
+    </section>
+    <section id="history-section" hidden>
+      <h2>Recent</h2>
+      <div id="history"></div>
+    </section>
+    <script>
+      const token = new URL(location.href).searchParams.get("token");
+      const seen = new Set();
+      const openDetails = new Set();
+      const pendingEl = document.getElementById("pending");
+      const historyEl = document.getElementById("history");
+      const rulesEl = document.getElementById("rules");
+      const dotEl = document.getElementById("dot");
+      const statusEl = document.getElementById("status");
+      const countEl = document.getElementById("count");
+      let state = { pending: [], history: [], rules: [] };
+
+      const escape = (text) =>
+        String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+      const LABELS = {
+        granted: ["allowed once", "allow"],
+        allow_session: ["allowed for session", "allow"],
+        allow_always: ["always allowed", "allow"],
+        denied: ["denied once", "deny"],
+        deny_session: ["denied for session", "deny"],
+        deny_always: ["always denied", "deny"],
+        timeout: ["timed out", "deny"],
+        abandoned: ["abandoned", "neutral"],
+      };
+      const pill = (decision, auto) => {
+        const [label, tone] = LABELS[decision] ?? [decision, "neutral"];
+        return `<span class="pill ${tone}">${escape(label)}${auto ? " · rule" : ""}</span>`;
+      };
+
+      const post = (path, body) =>
+        fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-token": token },
+          body: JSON.stringify(body),
+        });
+
+      const button = (item, decision, cls, label) =>
+        `<button class="${cls}" data-id="${escape(item.id)}" data-decision="${decision}">${label}</button>`;
+
+      const renderPending = (now) => {
+        if (!state.pending.length) return `<p class="empty">Nothing waiting for approval.</p>`;
+        return state.pending
+          .map((item) => {
+            const total = Math.max(1, item.deadline - item.receivedAt);
+            const left = Math.max(0, item.deadline - now);
+            const reason = item.request.reason ? `${escape(item.request.reason)} · ` : "";
+            return `
+          <div class="card pending">
+            <div class="timer" style="width:${(left / total) * 100}%"></div>
+            <div class="head">
+              <span class="kind">${escape(item.request.capability_type ?? "request")}</span>
+              <span class="left">${Math.round(left / 1000)}s</span>
+            </div>
+            <div class="summary">${escape(item.summary)}</div>
+            <div class="meta">${reason}session ${escape(item.request.session_id ?? "?")}</div>
+            <div class="actions">
+              ${button(item, "granted", "allow-once", "Allow once")}
+              ${button(item, "allow_session", "allow-session", "Allow session")}
+              ${button(item, "allow_always", "allow-always", "Allow always")}
+            </div>
+            <div class="actions">
+              ${button(item, "denied", "deny-once", "Deny once")}
+              ${button(item, "deny_session", "deny-session", "Deny session")}
+              ${button(item, "deny_always", "deny-always", "Deny always")}
+            </div>
+            <details data-id="${escape(item.id)}"${openDetails.has(item.id) ? " open" : ""}><summary>Request details</summary><pre>${escape(JSON.stringify(item.request, null, 2))}</pre></details>
+          </div>`;
+          })
+          .join("");
+      };
+
+      const renderRules = () => {
+        if (!state.rules.length) return `<p class="empty">No saved rules.</p>`;
+        return `<div class="list">${state.rules
+          .map(
+            (rule) => `
+          <div class="row">
+            ${pill(rule.allow ? "allow_always" : "deny_always")}
+            <span class="summary">${escape(rule.summary)}</span>
+            <button class="ghost" data-key="${escape(rule.key)}">Remove</button>
+          </div>`,
+          )
+          .join("")}</div>`;
+      };
+
+      const renderHistory = () => {
+        if (!state.history.length) return `<p class="empty">No decisions yet.</p>`;
+        return `<div class="list">${state.history
+          .map(
+            (item) => `
+          <div class="row">
+            <span class="time">${new Date(item.decidedAt).toLocaleTimeString()}</span>
+            ${pill(item.decision, item.auto)}
+            <span class="summary">${escape(item.summary)}</span>
+          </div>`,
+          )
+          .join("")}</div>`;
+      };
+
+      const render = () => {
+        const now = Date.now();
+        const sections = [
+          ["pending-section", pendingEl, state.pending, () => renderPending(now)],
+          ["rules-section", rulesEl, state.rules, renderRules],
+          ["history-section", historyEl, state.history, renderHistory],
+        ];
+        for (const [sectionId, el, items, draw] of sections) {
+          document.getElementById(sectionId).hidden = items.length === 0;
+          el.innerHTML = items.length ? draw() : "";
+        }
+        document.getElementById("idle").hidden = sections.some(([, , items]) => items.length);
+        countEl.hidden = state.pending.length === 0;
+        countEl.textContent = String(state.pending.length);
+        document.title = state.pending.length ? `(${state.pending.length}) nono approver` : "nono approver";
+      };
+
+      pendingEl.addEventListener("click", (event) => {
+        const target = event.target.closest("button[data-id]");
+        if (target) post("/decide", { id: target.dataset.id, decision: target.dataset.decision });
+      });
+
+      pendingEl.addEventListener(
+        "toggle",
+        (event) => {
+          const id = event.target.dataset?.id;
+          if (!id) return;
+          if (event.target.open) openDetails.add(id);
+          else openDetails.delete(id);
+        },
+        true,
+      );
+
+      rulesEl.addEventListener("click", (event) => {
+        const target = event.target.closest("button[data-key]");
+        if (target) post("/rules/delete", { key: target.dataset.key });
+      });
+
+      if ("Notification" in window && Notification.permission === "default") {
+        Notification.requestPermission();
+      }
+
+      const events = new EventSource(`/events?token=${encodeURIComponent(token)}`);
+      events.onopen = () => {
+        dotEl.className = "dot live";
+        statusEl.textContent = "listening";
+      };
+      events.onerror = () => {
+        dotEl.className = "dot down";
+        statusEl.textContent = "disconnected — retrying";
+      };
+      events.onmessage = (event) => {
+        state = JSON.parse(event.data);
+        for (const item of state.pending) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+              new Notification("nono approval needed", { body: item.summary });
+            }
+          }
+        }
+        render();
+      };
+      setInterval(render, 1000);
+    </script>
+  </body>
+</html>

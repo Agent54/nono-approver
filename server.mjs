@@ -1,0 +1,321 @@
+#!/usr/bin/env node
+// Answers nono approval webhooks (protocol v1) from a local web page.
+//
+// nono talks to a Unix socket in a directory the sandbox cannot write, so a
+// sandboxed process cannot replace the endpoint. The page runs on loopback and
+// every API call needs a per-start token, so other local processes cannot
+// answer requests on your behalf.
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as http from "node:http";
+import * as os from "node:os";
+import * as path from "node:path";
+import { execFile } from "node:child_process";
+
+const STATE_DIR =
+  process.env.NONO_APPROVER_STATE_DIR ?? path.join(os.homedir(), ".local/state/nono-approver");
+const SOCKET_PATH = path.join(STATE_DIR, "approval.sock");
+const RULES_PATH = path.join(STATE_DIR, "rules.json");
+const UI_HOST = "127.0.0.1";
+const UI_PORT = Number(process.env.NONO_APPROVER_PORT ?? 7377);
+const TOKEN = process.env.NONO_APPROVER_TOKEN ?? crypto.randomBytes(16).toString("hex");
+const HISTORY_LIMIT = 50;
+// Answer a little before nono gives up, so it gets a definite timeout.
+const DEADLINE_MARGIN_MS = 2000;
+
+// What the page may send, and what nono receives for it. Session and always
+// answers use nono's session decisions so nono also stops asking where it can.
+const ANSWERS = {
+  granted: { nono: "granted", allow: true, scope: "once" },
+  denied: { nono: "denied", allow: false, scope: "once" },
+  allow_session: { nono: "allow_session", allow: true, scope: "session" },
+  deny_session: { nono: "deny_session", allow: false, scope: "session" },
+  allow_always: { nono: "allow_session", allow: true, scope: "always" },
+  deny_always: { nono: "deny_session", allow: false, scope: "always" },
+};
+
+/** @type {Map<string, {id: string, key: string, backend: string, request: any, summary: string, receivedAt: number, deadline: number, res: http.ServerResponse, timer: NodeJS.Timeout}>} */
+const pending = new Map();
+const history = [];
+const clients = new Set();
+/** session id + key -> allow */
+const sessionRules = new Map();
+/** key -> { allow, summary, createdAt } */
+const alwaysRules = new Map();
+
+const loadRules = () => {
+  try {
+    for (const [key, rule] of Object.entries(JSON.parse(fs.readFileSync(RULES_PATH, "utf8")))) {
+      alwaysRules.set(key, rule);
+    }
+  } catch {}
+};
+
+const saveRules = () => {
+  const tmp = `${RULES_PATH}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(alwaysRules), null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, RULES_PATH);
+};
+
+const describe = (request) => {
+  switch (request.capability_type) {
+    case "network":
+      return `Network ${request.host}:${request.port}`;
+    case "command":
+      return `Command ${[request.command, ...(request.args ?? [])].join(" ")}`;
+    case "endpoint":
+      return `Endpoint ${request.method} ${request.upstream}${request.path}`;
+    case "capability":
+      return `File ${request.access} ${request.path}`;
+    case "unix_socket":
+      return `Unix socket ${request.op} ${request.path}`;
+    default:
+      return `${request.capability_type ?? "unknown"} ${JSON.stringify(request)}`;
+  }
+};
+
+// The scope one answer covers. Endpoint answers follow nono's own cache key,
+// so a rule covers the matched rule label rather than one exact path.
+const keyOf = (request) => {
+  switch (request.capability_type) {
+    case "network":
+      return `network|${request.host}|${request.port}`;
+    case "command":
+      return `command|${request.caller}|${request.command}|${JSON.stringify(request.args ?? [])}`;
+    case "endpoint":
+      return `endpoint|${request.route_id}|${request.upstream}|${request.credential_route}|${request.rule_label}|${request.operation}`;
+    case "capability":
+      return `capability|${request.path}|${request.access}`;
+    case "unix_socket":
+      return `unix_socket|${request.path}|${request.op}`;
+    default:
+      return `other|${JSON.stringify(request)}`;
+  }
+};
+
+const snapshot = () => ({
+  pending: [...pending.values()].map(({ res, timer, ...item }) => item),
+  history,
+  rules: [...alwaysRules.entries()].map(([key, rule]) => ({ key, ...rule })),
+});
+
+const broadcast = () => {
+  const data = `data: ${JSON.stringify(snapshot())}\n\n`;
+  for (const client of clients) client.write(data);
+};
+
+const remember = (item, decision, auto = false) => {
+  history.unshift({
+    id: item.id,
+    summary: item.summary,
+    reason: item.request.reason ?? null,
+    decision,
+    auto,
+    decidedAt: Date.now(),
+  });
+  history.length = Math.min(history.length, HISTORY_LIMIT);
+};
+
+const reply = (res, decision) => {
+  const body = JSON.stringify({ decision });
+  res.writeHead(200, {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
+};
+
+const settle = (id, answer, auto = false) => {
+  const item = pending.get(id);
+  if (item === undefined) return false;
+  pending.delete(id);
+  clearTimeout(item.timer);
+  const nonoDecision = ANSWERS[answer]?.nono ?? answer;
+  reply(item.res, nonoDecision);
+  remember(item, answer, auto);
+  console.log(`${auto ? "auto " : ""}${answer}: ${item.summary}`);
+  return true;
+};
+
+const standingAnswer = (sessionId, key) => {
+  const sessionAllow = sessionRules.get(`${sessionId}|${key}`);
+  if (sessionAllow !== undefined) return sessionAllow ? "allow_session" : "deny_session";
+  const rule = alwaysRules.get(key);
+  if (rule !== undefined) return rule.allow ? "allow_always" : "deny_always";
+  return undefined;
+};
+
+const decide = (id, answer) => {
+  const item = pending.get(id);
+  const spec = ANSWERS[answer];
+  if (item === undefined || spec === undefined) return false;
+  const sessionId = item.request.session_id ?? "";
+  if (spec.scope === "session") sessionRules.set(`${sessionId}|${item.key}`, spec.allow);
+  if (spec.scope === "always") {
+    alwaysRules.set(item.key, { allow: spec.allow, summary: item.summary, createdAt: Date.now() });
+    saveRules();
+  }
+  settle(id, answer);
+  // Requests that queued up behind this one are covered by the new rule.
+  for (const other of [...pending.values()]) {
+    const standing = standingAnswer(other.request.session_id ?? "", other.key);
+    if (standing !== undefined) settle(other.id, standing, true);
+  }
+  broadcast();
+  return true;
+};
+
+const readBody = (req) =>
+  new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+
+const notify = (summary) => {
+  if (process.platform !== "darwin") return;
+  const script = `display notification ${JSON.stringify(summary)} with title "nono approval needed"`;
+  execFile("osascript", ["-e", script], () => {});
+};
+
+// nono -> approver
+const webhookServer = http.createServer(async (req, res) => {
+  if (req.method !== "POST") {
+    res.writeHead(405).end();
+    return;
+  }
+  let payload;
+  try {
+    payload = JSON.parse(await readBody(req));
+  } catch {
+    res.writeHead(400).end();
+    return;
+  }
+  const request = payload.request ?? {};
+  const id = String(request.request_id ?? crypto.randomUUID());
+  const key = keyOf(request);
+  const summary = describe(request);
+
+  const standing = standingAnswer(request.session_id ?? "", key);
+  if (standing !== undefined) {
+    reply(res, ANSWERS[standing].nono);
+    remember({ id, summary, request }, standing, true);
+    console.log(`auto ${standing}: ${summary}`);
+    broadcast();
+    return;
+  }
+
+  const timeoutSecs = Number(req.headers["x-nono-timeout-secs"] ?? 60);
+  const waitMs = Math.max(1000, timeoutSecs * 1000 - DEADLINE_MARGIN_MS);
+  const item = {
+    id,
+    key,
+    backend: String(payload.backend ?? ""),
+    request,
+    summary,
+    receivedAt: Date.now(),
+    deadline: Date.now() + waitMs,
+    res,
+    timer: setTimeout(() => {
+      settle(id, "timeout");
+      broadcast();
+    }, waitMs),
+  };
+  pending.set(id, item);
+  // nono gave up or the session ended before anyone answered.
+  res.on("close", () => {
+    if (pending.get(id) === item) {
+      pending.delete(id);
+      clearTimeout(item.timer);
+      remember(item, "abandoned");
+      broadcast();
+    }
+  });
+  console.log(`pending: ${summary}`);
+  notify(summary);
+  broadcast();
+});
+
+// browser -> approver
+const authorized = (req, url) =>
+  (req.headers.host === `${UI_HOST}:${UI_PORT}` || req.headers.host === `localhost:${UI_PORT}`) &&
+  (url.searchParams.get("token") === TOKEN || req.headers["x-token"] === TOKEN);
+
+const readJson = async (req) => {
+  try {
+    return JSON.parse(await readBody(req));
+  } catch {
+    return undefined;
+  }
+};
+
+const uiServer = http.createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", `http://${UI_HOST}:${UI_PORT}`);
+  if (!authorized(req, url)) {
+    res.writeHead(403, { "Content-Type": "text/plain" }).end("Open the URL printed by nono-approver.\n");
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(fs.readFileSync(new URL("./index.html", import.meta.url)));
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/state") {
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(snapshot()));
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/events") {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-store",
+      Connection: "keep-alive",
+    });
+    res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+    clients.add(res);
+    req.on("close", () => clients.delete(res));
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/decide") {
+    const body = await readJson(req);
+    if (body === undefined || !(body.decision in ANSWERS)) {
+      res.writeHead(400).end();
+      return;
+    }
+    res.writeHead(decide(String(body.id), body.decision) ? 204 : 404).end();
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/rules/delete") {
+    const body = await readJson(req);
+    const removed = body !== undefined && alwaysRules.delete(String(body.key));
+    if (removed) {
+      saveRules();
+      broadcast();
+    }
+    res.writeHead(removed ? 204 : 404).end();
+    return;
+  }
+  res.writeHead(404).end();
+});
+
+fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+fs.chmodSync(STATE_DIR, 0o700);
+fs.rmSync(SOCKET_PATH, { force: true });
+loadRules();
+
+webhookServer.listen(SOCKET_PATH, () => {
+  fs.chmodSync(SOCKET_PATH, 0o600);
+  console.log(`webhook socket: unix://${SOCKET_PATH}`);
+});
+
+uiServer.listen(UI_PORT, UI_HOST, () => {
+  console.log(`approval page:  http://${UI_HOST}:${UI_PORT}/?token=${TOKEN}`);
+});
+
+const shutdown = () => {
+  for (const id of [...pending.keys()]) settle(id, "denied");
+  fs.rmSync(SOCKET_PATH, { force: true });
+  process.exit(0);
+};
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
