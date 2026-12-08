@@ -358,6 +358,18 @@
       .warn-line {
         color: var(--amber);
       }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.2rem 1rem;
+        margin-top: 0.5rem;
+        font-size: 0.72rem;
+        color: var(--muted);
+      }
+      .legend b {
+        color: var(--text);
+        font-weight: 500;
+      }
       .seg {
         display: inline-flex;
         border: 1px solid var(--border-strong);
@@ -492,6 +504,13 @@
       // request id -> { decisions: {itemId: "grant"|"deny"|"suppress"}, grants: {itemId: grant}, confirm }
       const reviews = new Map();
       const GRANT_OF_ACCESS = { read_write: "allow", read: "read", write: "write" };
+      // Same names and meanings as nono's terminal review. `value` is what
+      // nono's review protocol expects.
+      const REVIEW_CHOICES = [
+        { value: "grant", label: "grant", help: "save to the profile; allowed from the next run" },
+        { value: "deny", label: "not now", help: "stays denied; asked again next time" },
+        { value: "suppress", label: "never ask", help: "stays denied; not suggested again" },
+      ];
       const ACCESS_LABEL = { allow: "read+write", read: "read", write: "write" };
 
       const reviewState = (item) => {
@@ -527,12 +546,11 @@
         const rows = entries
           .map((entry) => {
             const choice = review.decisions[entry.id];
-            const seg = ["grant", "deny", "suppress"]
-              .map((name) => {
-                const disabled = name === "suppress" && !entry.suppressible;
-                return `<button class="${name}${choice === name ? " on" : ""}" data-review="${escape(item.id)}" data-item="${escape(entry.id)}" data-choice="${name}"${disabled ? " disabled" : ""}>${name}</button>`;
-              })
-              .join("");
+            const seg = REVIEW_CHOICES.map(({ value, label, help }) => {
+              const disabled = value === "suppress" && !entry.suppressible;
+              const title = disabled ? "This item cannot be set to never ask" : help;
+              return `<button class="${value}${choice === value ? " on" : ""}" title="${escape(title)}" data-review="${escape(item.id)}" data-item="${escape(entry.id)}" data-choice="${value}"${disabled ? " disabled" : ""}>${label}</button>`;
+            }).join("");
             const access =
               entry.kind === "path"
                 ? `<select data-review="${escape(item.id)}" data-item="${escape(entry.id)}">${["allow", "read", "write"]
@@ -563,6 +581,7 @@
             <div class="summary">${escape(item.summary)}</div>
             <div class="meta">${where}${running} · session ${escape(request.session_id ?? "?")}</div>
             <div class="items">${rows}</div>
+            <div class="legend">${REVIEW_CHOICES.map(({ label, help }) => `<span><b>${label}</b>: ${help}</span>`).join("")}</div>
             ${
               anyOverride
                 ? `<label class="confirm"><input type="checkbox" data-confirm="${escape(item.id)}"${review.confirm ? " checked" : ""}/> Allow grants that weaken built-in protection</label>`
@@ -570,7 +589,7 @@
             }
             <div class="actions">
               <button class="ghost" data-review-all="${escape(item.id)}" data-choice="grant">Grant all</button>
-              <button class="ghost" data-review-all="${escape(item.id)}" data-choice="deny">Deny all</button>
+              <button class="ghost" data-review-all="${escape(item.id)}" data-choice="deny">Not now for all</button>
               <button class="submit" data-submit="${escape(item.id)}">Save decisions</button>
             </div>
           </div>`;
