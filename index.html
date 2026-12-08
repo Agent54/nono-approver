@@ -595,6 +595,29 @@
           </div>`;
       };
 
+      // "Allow, then ask per path": for HTTPS hosts nono saves the host with a
+      // per-path approval policy; it applies after a restart.
+      const PATH_SCOPES = [
+        { value: "two_segments", label: "per first two path segments (/org/repo/…)" },
+        { value: "first_segment", label: "per first path segment (/repo/…)" },
+        { value: "exact_path", label: "per exact path" },
+      ];
+      const pathScopeChoice = new Map();
+      const pathApprovalOption = (item) => {
+        if (item.request.capability_type !== "network" || Number(item.request.port) !== 443) return "";
+        const selected = pathScopeChoice.get(item.id) ?? PATH_SCOPES[0].value;
+        const open = openDetails.has(`path:${item.id}`) ? " open" : "";
+        return `
+            <details class="path-approval" data-id="path:${escape(item.id)}"${open}>
+              <summary>Allow, then ask per path…</summary>
+              <div class="meta">Lets this connection through now and saves ${escape(item.request.host)} to the profile so nono inspects its HTTPS and asks for each method and path, one answer per scope below. Applies after the command restarts (a restart card follows). Programs that ignore nono's certificate (SSL_CERT_FILE, NODE_EXTRA_CA_CERTS) will fail TLS to this host.</div>
+              <div class="actions">
+                <select data-path-scope="${escape(item.id)}">${PATH_SCOPES.map((scope) => `<option value="${scope.value}"${scope.value === selected ? " selected" : ""}>Ask ${scope.label}</option>`).join("")}</select>
+                <button class="allow-session" data-path-approve="${escape(item.id)}">Allow + ask per path</button>
+              </div>
+            </details>`;
+      };
+
       const renderPending = (now) => {
         if (!state.pending.length) return `<p class="empty">Nothing waiting for approval.</p>`;
         return state.pending
@@ -639,6 +662,7 @@
               ${button(item, "deny_session", "deny-session", "Deny session")}
               ${button(item, "deny_always", "deny-always", "Deny always")}
             </div>
+            ${pathApprovalOption(item)}
             <details data-id="${escape(item.id)}"${openDetails.has(item.id) ? " open" : ""}><summary>Request details</summary><pre>${escape(JSON.stringify(item.request, null, 2))}</pre></details>
           </div>`;
           })
@@ -696,6 +720,16 @@
           post("/decide", { id: target.dataset.id, decision: target.dataset.decision });
           return;
         }
+        const pathApprove = event.target.closest("button[data-path-approve]");
+        if (pathApprove) {
+          const id = pathApprove.dataset.pathApprove;
+          post("/decide", {
+            id,
+            decision: "granted",
+            path_approval: pathScopeChoice.get(id) ?? PATH_SCOPES[0].value,
+          });
+          return;
+        }
         const choice = event.target.closest("button[data-review][data-choice]");
         if (choice) {
           reviews.get(choice.dataset.review).decisions[choice.dataset.item] = choice.dataset.choice;
@@ -728,6 +762,8 @@
       pendingEl.addEventListener("change", (event) => {
         const select = event.target.closest("select[data-review]");
         if (select) reviews.get(select.dataset.review).grants[select.dataset.item] = select.value;
+        const scope = event.target.closest("select[data-path-scope]");
+        if (scope) pathScopeChoice.set(scope.dataset.pathScope, scope.value);
         const confirm = event.target.closest("input[data-confirm]");
         if (confirm) reviews.get(confirm.dataset.confirm).confirm = confirm.checked;
       });

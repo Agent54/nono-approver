@@ -146,17 +146,23 @@ const replyJson = (res, payload) => {
   res.end(body);
 };
 
-const settle = (id, answer, auto = false) => {
+const settle = (id, answer, auto = false, extra = {}) => {
   const item = pending.get(id);
   if (item === undefined) return false;
   pending.delete(id);
   clearTimeout(item.timer);
   const nonoDecision = ANSWERS[answer]?.nono ?? answer;
-  reply(item.res, nonoDecision);
-  remember(item, answer, auto);
+  replyJson(item.res, { decision: nonoDecision, ...extra });
+  remember(item, extra.path_approval ? `${answer} + ask per path` : answer, auto);
   console.log(`${auto ? "auto " : ""}${answer}: ${item.summary}`);
   return true;
 };
+
+/// "Allow, then ask per path": nono saves the host with a per-path approval
+/// policy (from the next run). Only for HTTPS network requests.
+const PATH_APPROVAL_SCOPES = new Set(["first_segment", "two_segments", "exact_path"]);
+const pathApprovalAllowed = (request) =>
+  request.capability_type === "network" && Number(request.port) === 443;
 
 const standingAnswer = (sessionId, key) => {
   const sessionAllow = sessionRules.get(`${sessionId}|${key}`);
@@ -193,9 +199,17 @@ const review = (id, body) => {
   return true;
 };
 
-const decide = (id, answer) => {
+const decide = (id, answer, pathApproval) => {
   const item = pending.get(id);
   const spec = ANSWERS[answer];
+  if (pathApproval !== undefined) {
+    // Allow this connection once; nono saves the per-path policy.
+    if (item === undefined || answer !== "granted" || !PATH_APPROVAL_SCOPES.has(pathApproval)) return false;
+    if (!pathApprovalAllowed(item.request)) return false;
+    settle(id, answer, false, { path_approval: pathApproval });
+    broadcast();
+    return true;
+  }
   // Reviews are answered per item through /review.
   if (item === undefined || spec === undefined || isReview(item.request)) return false;
   if (isRestartOffer(item.request)) {
@@ -341,7 +355,8 @@ const uiServer = http.createServer(async (req, res) => {
       res.writeHead(400).end();
       return;
     }
-    res.writeHead(decide(String(body.id), body.decision) ? 204 : 404).end();
+    const pathApproval = typeof body.path_approval === "string" ? body.path_approval : undefined;
+    res.writeHead(decide(String(body.id), body.decision, pathApproval) ? 204 : 404).end();
     return;
   }
   if (req.method === "POST" && url.pathname === "/review") {
