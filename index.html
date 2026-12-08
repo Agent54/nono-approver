@@ -355,6 +355,9 @@
         color: var(--amber);
         font-size: 0.7rem;
       }
+      .warn-line {
+        color: var(--amber);
+      }
       .seg {
         display: inline-flex;
         border: 1px solid var(--border-strong);
@@ -578,7 +581,25 @@
         return state.pending
           .map((item) => {
             if (item.request.capability_type === "denied_paths_review") return renderReview(item, now);
+            if (item.request.capability_type === "restart_offer") {
+              return `
+          <div class="card pending">
+            <div class="head">
+              <span class="kind">config changed</span>
+              ${leftLabel(item, now)}
+            </div>
+            <div class="summary">${escape(item.summary)}</div>
+            <div class="meta">The new grants apply only after a restart. Restarting stops the command and starts it again with the same arguments · session ${escape(item.request.session_id ?? "?")}</div>
+            <div class="actions">
+              ${button(item, "granted", "allow-once", "Restart now")}
+              ${button(item, "denied", "ghost", "Not now")}
+            </div>
+          </div>`;
+            }
             const reason = item.request.reason ? `${escape(item.request.reason)} · ` : "";
+            const repeat = item.repeatOf
+              ? `<div class="meta warn-line">Asked again for the same target. "${item.repeatOf === "granted" ? "Allow" : "Deny"} once" covers a single connection or call; use "session" or "always" to stop the repeats.</div>`
+              : "";
             return `
           <div class="card pending">
             ${timerParts(item, now)}
@@ -588,6 +609,7 @@
             </div>
             <div class="summary">${escape(item.summary)}</div>
             <div class="meta">${reason}session ${escape(item.request.session_id ?? "?")}</div>
+            ${repeat}
             <div class="actions">
               ${button(item, "granted", "allow-once", "Allow once")}
               ${button(item, "allow_session", "allow-session", "Allow session")}

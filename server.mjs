@@ -72,12 +72,21 @@ const describe = (request) => {
       const running = request.live ? " (still running)" : "";
       return `Review ${count} denied item${count === 1 ? "" : "s"} from ${request.command ?? "?"}${running}`;
     }
+    case "restart_offer":
+      return `Profile ${request.profile ?? "?"} changed — restart ${request.command ?? "the command"} to apply it`;
     default:
       return `${request.capability_type ?? "unknown"} ${JSON.stringify(request)}`;
   }
 };
 
 const isReview = (request) => request.capability_type === "denied_paths_review";
+const isRestartOffer = (request) => request.capability_type === "restart_offer";
+
+/// Recent one-time answers by key, so a card that asks again for the same
+/// target right after can say why ("Allow once" covers one connection).
+const ONCE_REPEAT_WINDOW_MS = 60_000;
+/** @type {Map<string, {answer: string, at: number}>} */
+const onceAnswers = new Map();
 
 // The scope one answer covers. Endpoint answers follow nono's own cache key,
 // so a rule covers the matched rule label rather than one exact path.
@@ -94,8 +103,10 @@ const keyOf = (request) => {
     case "unix_socket":
       return `unix_socket|${request.path}|${request.op}`;
     case "denied_paths_review":
-      // Each review is answered on its own; no standing rule covers it.
-      return `review|${request.request_id}`;
+    case "restart_offer":
+      // Each review or restart offer is answered on its own; no standing
+      // rule covers it.
+      return `${request.capability_type}|${request.request_id}`;
     default:
       return `other|${JSON.stringify(request)}`;
   }
@@ -187,6 +198,14 @@ const decide = (id, answer) => {
   const spec = ANSWERS[answer];
   // Reviews are answered per item through /review.
   if (item === undefined || spec === undefined || isReview(item.request)) return false;
+  if (isRestartOffer(item.request)) {
+    // Restart now or not now; never a standing rule.
+    if (spec.scope !== "once") return false;
+    settle(id, answer);
+    broadcast();
+    return true;
+  }
+  if (spec.scope === "once") onceAnswers.set(item.key, { answer, at: Date.now() });
   const sessionId = item.request.session_id ?? "";
   if (spec.scope === "session") sessionRules.set(`${sessionId}|${item.key}`, spec.allow);
   if (spec.scope === "always") {
@@ -246,12 +265,18 @@ const webhookServer = http.createServer(async (req, res) => {
 
   // No timer: a request waits until someone answers it, or until nono gives
   // up and closes the connection (its backend `timeout_secs`).
+  const previous = onceAnswers.get(key);
   const item = {
     id,
     key,
     backend: String(payload.backend ?? ""),
     request,
     summary,
+    // Set when the same target was answered "once" moments ago.
+    repeatOf:
+      previous !== undefined && Date.now() - previous.at < ONCE_REPEAT_WINDOW_MS
+        ? previous.answer
+        : undefined,
     receivedAt: Date.now(),
     res,
     timer: undefined,
