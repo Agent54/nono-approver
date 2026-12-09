@@ -427,6 +427,56 @@
         color: #04150a;
         border-color: transparent;
       }
+      .client {
+        border-color: color-mix(in srgb, var(--amber) 40%, var(--border-strong));
+        color: var(--amber);
+      }
+      input[type="text"],
+      input[type="file"] {
+        font: inherit;
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        height: 1.7rem;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        padding: 0 0.5rem;
+        min-width: 0;
+      }
+      .form {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.6rem 0.8rem;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        margin-bottom: 0.6rem;
+      }
+      .form input[type="text"] {
+        flex: 1 1 12rem;
+      }
+      .form button {
+        height: 1.7rem;
+        font-size: 0.75rem;
+      }
+      .note {
+        font-size: 0.75rem;
+        color: var(--faint);
+        margin: 0 0 0.6rem;
+      }
+      .error {
+        color: var(--red-1);
+        font-size: 0.78rem;
+      }
+      h3 {
+        font-size: 0.72rem;
+        font-weight: 500;
+        color: var(--muted);
+        margin: 1rem 0 0.4rem;
+      }
       @media (max-width: 420px) {
         body {
           padding: 0 0.5rem 2rem;
@@ -446,31 +496,68 @@
       <h1>nono approver</h1>
       <span class="count" id="count" hidden></span>
       <span class="status" id="status">connecting…</span>
+      <span class="kind" id="policy" hidden></span>
     </header>
     <p class="empty" id="idle" hidden>Nothing waiting for approval.</p>
     <section id="pending-section" hidden>
       <h2>Pending</h2>
       <div id="pending"></div>
     </section>
+    <section id="network-section">
+      <h2>Network rules</h2>
+      <p class="note" id="network-note">
+        Host patterns in nono's <code>allow_domain</code> / <code>deny_domain</code> syntax: <code>api.github.com</code>,
+        <code>*.github.com</code> (subdomains, not the apex) or <code>*</code>. Deny wins. Patterns with <code>*</code> never
+        cover private or loopback addresses.
+      </p>
+      <div class="form">
+        <select id="rule-action"><option value="allow">allow</option><option value="deny">deny</option></select>
+        <select id="rule-client"></select>
+        <input type="text" id="rule-domain" placeholder="api.example.com" />
+        <button id="rule-add">Add rule</button>
+        <span class="error" id="rule-error"></span>
+      </div>
+      <div id="network-rules"></div>
+      <h3>nono profile</h3>
+      <div class="form">
+        <select id="profile-client"></select>
+        <button id="profile-export">Export as nono profile</button>
+        <input type="file" id="profile-file" accept="application/json,.json,.jsonc" />
+        <button id="profile-import">Import allow/deny_domain</button>
+        <span class="error" id="profile-status"></span>
+      </div>
+    </section>
     <section id="rules-section" hidden>
-      <h2>Always rules</h2>
+      <h2>Other always rules</h2>
       <div id="rules"></div>
+    </section>
+    <section id="activity-section" hidden>
+      <h2>Incoming requests</h2>
+      <div id="activity"></div>
     </section>
     <section id="history-section" hidden>
       <h2>Recent</h2>
       <div id="history"></div>
     </section>
     <script>
+      // Desktop mode needs the per-start token; behind a trusted router there is none.
       const token = new URL(location.href).searchParams.get("token");
       const seen = new Set();
       const openDetails = new Set();
       const pendingEl = document.getElementById("pending");
       const historyEl = document.getElementById("history");
       const rulesEl = document.getElementById("rules");
+      const networkRulesEl = document.getElementById("network-rules");
+      const activityEl = document.getElementById("activity");
       const dotEl = document.getElementById("dot");
       const statusEl = document.getElementById("status");
       const countEl = document.getElementById("count");
-      let state = { pending: [], history: [], rules: [] };
+      const policyEl = document.getElementById("policy");
+      let state = { pending: [], history: [], rules: [], networkRules: [], activity: [], config: {} };
+      let editingRule = null;
+      const clientLabel = (client) => (client ? client : "local");
+      const clientBadge = (client, via) =>
+        `<span class="kind client" title="${via ? `reported by ${escape(via)}` : "client"}">${escape(clientLabel(client))}</span>`;
 
       const escape = (text) =>
         String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -490,12 +577,36 @@
         return `<span class="pill ${tone}">${escape(label)}${auto ? " · rule" : ""}</span>`;
       };
 
+      const authHeaders = token ? { "x-token": token } : {};
+      const withToken = (path) => (token ? `${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : path);
       const post = (path, body) =>
         fetch(path, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "x-token": token },
+          headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify(body),
         });
+      const postChecked = async (path, body) => {
+        const response = await post(path, body);
+        if (response.ok) return response.status === 204 ? {} : response.json();
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error ?? `request failed (${response.status})`);
+      };
+
+      const isPrivateHost = (host) =>
+        host === "localhost" || host.endsWith(".localhost") || /^(10|127|0)\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) ||
+        /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) || host.includes(":");
+      // Rule scopes for a host, narrowest first, in nono's allow_domain syntax.
+      const domainScopes = (rawHost) => {
+        const host = String(rawHost).toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+        if (isPrivateHost(host) || /^\d+(\.\d+){3}$/.test(host)) return [host];
+        const labels = host.split(".");
+        const scopes = [host];
+        for (let index = 1; index < labels.length - 1; index++) scopes.push(`*.${labels.slice(index).join(".")}`);
+        scopes.push("*");
+        return scopes;
+      };
+      const scopeChoice = new Map();
 
       const button = (item, decision, cls, label) =>
         `<button class="${cls}" data-id="${escape(item.id)}" data-decision="${decision}">${label}</button>`;
@@ -576,6 +687,7 @@
             ${timerParts(item, now)}
             <div class="head">
               <span class="kind">denied paths</span>
+              ${clientBadge(item.client, item.via)}
               ${leftLabel(item, now)}
             </div>
             <div class="summary">${escape(item.summary)}</div>
@@ -604,6 +716,7 @@
       ];
       const pathScopeChoice = new Map();
       const pathApprovalOption = (item) => {
+        if (!state.config.pathApproval) return "";
         if (item.request.capability_type !== "network" || Number(item.request.port) !== 443) return "";
         const selected = pathScopeChoice.get(item.id) ?? PATH_SCOPES[0].value;
         const open = openDetails.has(`path:${item.id}`) ? " open" : "";
@@ -628,6 +741,7 @@
           <div class="card pending">
             <div class="head">
               <span class="kind">config changed</span>
+              ${clientBadge(item.client, item.via)}
               ${leftLabel(item, now)}
             </div>
             <div class="summary">${escape(item.summary)}</div>
@@ -642,16 +756,27 @@
             const repeat = item.repeatOf
               ? `<div class="meta warn-line">Asked again for the same target. "${item.repeatOf === "granted" ? "Allow" : "Deny"} once" covers a single connection or call; use "session" or "always" to stop the repeats.</div>`
               : "";
+            const network = item.request.capability_type === "network";
+            const scopes = network ? domainScopes(item.request.host) : [];
+            const scope = scopeChoice.get(item.id) ?? scopes[0];
+            const scopeSelect = network
+              ? `<div class="actions"><label class="meta">Always rules cover
+                  <select data-scope="${escape(item.id)}">${scopes
+                    .map((value) => `<option value="${escape(value)}"${value === scope ? " selected" : ""}>${escape(value)}</option>`)
+                    .join("")}</select>${scopes.length === 1 && scopes[0] !== "*" && isPrivateHost(scopes[0]) ? " (private address: exact only)" : ""}</label></div>`
+              : "";
             return `
           <div class="card pending">
             ${timerParts(item, now)}
             <div class="head">
               <span class="kind">${escape(item.request.capability_type ?? "request")}</span>
+              ${clientBadge(item.client, item.via)}
               ${leftLabel(item, now)}
             </div>
             <div class="summary">${escape(item.summary)}</div>
             <div class="meta">${reason}session ${escape(item.request.session_id ?? "?")}</div>
             ${repeat}
+            ${scopeSelect}
             <div class="actions">
               ${button(item, "granted", "allow-once", "Allow once")}
               ${button(item, "allow_session", "allow-session", "Allow session")}
@@ -669,32 +794,87 @@
           .join("");
       };
 
-      const renderRules = () => {
-        if (!state.rules.length) return `<p class="empty">No saved rules.</p>`;
-        return `<div class="list">${state.rules
+      const renderRules = () =>
+        `<div class="list">${state.rules
           .map(
             (rule) => `
           <div class="row">
             ${pill(rule.allow ? "allow_always" : "deny_always")}
+            ${rule.client ? clientBadge(rule.client) : ""}
             <span class="summary">${escape(rule.summary)}</span>
             <button class="ghost" data-key="${escape(rule.key)}">Remove</button>
           </div>`,
           )
           .join("")}</div>`;
+
+      const clientOptions = (selected) =>
+        ["*", ...(state.config.clients ?? [])]
+          .map((name) => `<option value="${escape(name)}"${name === selected ? " selected" : ""}>${name === "*" ? "all clients" : escape(name)}</option>`)
+          .join("");
+
+      const renderNetworkRules = () => {
+        if (!state.networkRules.length) return `<p class="empty">No network rules.</p>`;
+        return `<div class="list">${state.networkRules
+          .map((rule) => {
+            if (editingRule === rule.id) {
+              return `
+          <div class="row" data-rule="${rule.id}">
+            <select data-field="action"><option value="allow"${rule.action === "allow" ? " selected" : ""}>allow</option><option value="deny"${rule.action === "deny" ? " selected" : ""}>deny</option></select>
+            <select data-field="client">${clientOptions(rule.client)}</select>
+            <input type="text" data-field="domain" value="${escape(rule.domain)}" />
+            <button class="ghost" data-rule-save="${rule.id}">Save</button>
+            <button class="ghost" data-rule-cancel="${rule.id}">Cancel</button>
+          </div>`;
+            }
+            return `
+          <div class="row">
+            ${pill(rule.action === "allow" ? "allow_always" : "deny_always")}
+            <span class="kind client">${rule.client === "*" ? "all clients" : escape(rule.client)}</span>
+            <span class="summary">${escape(rule.domain)}</span>
+            <button class="ghost" data-rule-edit="${rule.id}">Edit</button>
+            <button class="ghost" data-rule-delete="${rule.id}">Remove</button>
+          </div>`;
+          })
+          .join("")}</div>`;
       };
 
-      const renderHistory = () => {
-        if (!state.history.length) return `<p class="empty">No decisions yet.</p>`;
-        return `<div class="list">${state.history
+      const renderActivity = () =>
+        `<div class="list">${state.activity
+          .map(
+            (entry) => `
+          <div class="row">
+            <span class="time">${new Date(entry.lastSeen).toLocaleTimeString()}</span>
+            <span class="kind client">${escape(entry.client)}</span>
+            <span class="pill ${entry.status >= 400 ? "deny" : "neutral"}">${entry.status}</span>
+            <span class="summary">${escape(entry.websocket ? `${entry.method} (ws)` : entry.method)} ${escape(entry.path)}</span>
+            <span class="time">×${entry.count} · ${entry.duration}ms</span>
+          </div>`,
+          )
+          .join("")}</div>`;
+
+      const renderHistory = () =>
+        `<div class="list">${state.history
           .map(
             (item) => `
           <div class="row">
             <span class="time">${new Date(item.decidedAt).toLocaleTimeString()}</span>
             ${pill(item.decision, item.auto)}
+            ${item.client ? clientBadge(item.client) : ""}
             <span class="summary">${escape(item.summary)}</span>
           </div>`,
           )
           .join("")}</div>`;
+
+      const syncClientSelects = () => {
+        for (const id of ["rule-client", "profile-client"]) {
+          const select = document.getElementById(id);
+          const value = select.value || "*";
+          const wanted = clientOptions(value);
+          if (select.dataset.options !== wanted) {
+            select.innerHTML = wanted;
+            select.dataset.options = wanted;
+          }
+        }
       };
 
       const render = () => {
@@ -702,22 +882,42 @@
         const sections = [
           ["pending-section", pendingEl, state.pending, () => renderPending(now)],
           ["rules-section", rulesEl, state.rules, renderRules],
+          ["activity-section", activityEl, state.activity, renderActivity],
           ["history-section", historyEl, state.history, renderHistory],
         ];
         for (const [sectionId, el, items, draw] of sections) {
           document.getElementById(sectionId).hidden = items.length === 0;
           el.innerHTML = items.length ? draw() : "";
         }
-        document.getElementById("idle").hidden = sections.some(([, , items]) => items.length);
+        // Keep a rule being edited intact while other updates arrive.
+        if (editingRule === null || !networkRulesEl.contains(document.activeElement)) {
+          networkRulesEl.innerHTML = renderNetworkRules();
+        }
+        syncClientSelects();
+        document.getElementById("idle").hidden = state.pending.length > 0;
         countEl.hidden = state.pending.length === 0;
         countEl.textContent = String(state.pending.length);
+        const config = state.config ?? {};
+        if (config.defaultPolicy) {
+          policyEl.hidden = false;
+          policyEl.textContent =
+            config.defaultPolicy === config.defaultNetwork
+              ? `unmatched: ${config.defaultPolicy}`
+              : `unmatched: ${config.defaultPolicy} · network ${config.defaultNetwork}`;
+        }
         document.title = state.pending.length ? `(${state.pending.length}) nono approver` : "nono approver";
       };
 
       pendingEl.addEventListener("click", (event) => {
         const target = event.target.closest("button[data-id]");
         if (target) {
-          post("/decide", { id: target.dataset.id, decision: target.dataset.decision });
+          const id = target.dataset.id;
+          const item = state.pending.find((entry) => entry.id === id);
+          const body = { id, decision: target.dataset.decision };
+          if (item?.request.capability_type === "network" && target.dataset.decision.endsWith("_always")) {
+            body.domain = scopeChoice.get(id) ?? domainScopes(item.request.host)[0];
+          }
+          postChecked("/decide", body).catch((error) => alert(error.message));
           return;
         }
         const pathApprove = event.target.closest("button[data-path-approve]");
@@ -764,6 +964,8 @@
         if (select) reviews.get(select.dataset.review).grants[select.dataset.item] = select.value;
         const scope = event.target.closest("select[data-path-scope]");
         if (scope) pathScopeChoice.set(scope.dataset.pathScope, scope.value);
+        const domainScope = event.target.closest("select[data-scope]");
+        if (domainScope) scopeChoice.set(domainScope.dataset.scope, domainScope.value);
         const confirm = event.target.closest("input[data-confirm]");
         if (confirm) reviews.get(confirm.dataset.confirm).confirm = confirm.checked;
       });
@@ -784,11 +986,96 @@
         if (target) post("/rules/delete", { key: target.dataset.key });
       });
 
+      networkRulesEl.addEventListener("click", (event) => {
+        const edit = event.target.closest("button[data-rule-edit]");
+        if (edit) {
+          editingRule = Number(edit.dataset.ruleEdit);
+          networkRulesEl.innerHTML = renderNetworkRules();
+          networkRulesEl.querySelector("input[data-field=domain]")?.focus();
+          return;
+        }
+        const cancel = event.target.closest("button[data-rule-cancel]");
+        if (cancel) {
+          editingRule = null;
+          networkRulesEl.innerHTML = renderNetworkRules();
+          return;
+        }
+        const save = event.target.closest("button[data-rule-save]");
+        if (save) {
+          const row = save.closest("[data-rule]");
+          const field = (name) => row.querySelector(`[data-field=${name}]`).value;
+          postChecked("/rules/network/update", {
+            id: Number(save.dataset.ruleSave),
+            action: field("action"),
+            client: field("client"),
+            domain: field("domain"),
+          })
+            .then(() => {
+              editingRule = null;
+              networkRulesEl.innerHTML = renderNetworkRules();
+            })
+            .catch((error) => alert(error.message));
+          return;
+        }
+        const remove = event.target.closest("button[data-rule-delete]");
+        if (remove) post("/rules/network/delete", { id: Number(remove.dataset.ruleDelete) });
+      });
+
+      document.getElementById("rule-add").addEventListener("click", () => {
+        const errorEl = document.getElementById("rule-error");
+        const domainEl = document.getElementById("rule-domain");
+        postChecked("/rules/network/add", {
+          action: document.getElementById("rule-action").value,
+          client: document.getElementById("rule-client").value,
+          domain: domainEl.value,
+        })
+          .then(() => {
+            domainEl.value = "";
+            errorEl.textContent = "";
+          })
+          .catch((error) => {
+            errorEl.textContent = error.message;
+          });
+      });
+
+      document.getElementById("profile-export").addEventListener("click", async () => {
+        const client = document.getElementById("profile-client").value;
+        const response = await fetch(withToken(`/rules/export?client=${encodeURIComponent(client)}`), { headers: authHeaders });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(await response.json(), null, 2)], { type: "application/json" }));
+        link.download = `nono-network-${client === "*" ? "all" : client}.json`;
+        link.click();
+        URL.revokeObjectURL(link.href);
+      });
+
+      document.getElementById("profile-import").addEventListener("click", async () => {
+        const statusEl = document.getElementById("profile-status");
+        const file = document.getElementById("profile-file").files?.[0];
+        if (!file) {
+          statusEl.textContent = "choose a nono profile first";
+          return;
+        }
+        try {
+          // nono profiles are JSONC; drop comments and trailing commas.
+          const text = (await file.text())
+            .replace(/\/\*[\s\S]*?\*\//g, "")
+            .replace(/^\s*\/\/.*$/gm, "")
+            .replace(/,(\s*[}\]])/g, "$1");
+          const result = await postChecked("/rules/import", {
+            client: document.getElementById("profile-client").value,
+            profile: JSON.parse(text),
+          });
+          statusEl.textContent = `imported ${result.added.length}${result.skipped.length ? `, skipped ${result.skipped.length} (endpoint-scoped or invalid)` : ""}`;
+        } catch (error) {
+          statusEl.textContent = error.message;
+        }
+      });
+
       if ("Notification" in window && Notification.permission === "default") {
         Notification.requestPermission();
       }
 
-      const events = new EventSource(`/events?token=${encodeURIComponent(token)}`);
+      const events = new EventSource(withToken("/events"));
       events.onopen = () => {
         dotEl.className = "dot live";
         statusEl.textContent = "listening";
